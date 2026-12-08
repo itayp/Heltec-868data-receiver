@@ -84,7 +84,18 @@ static bool wifiConfigured() { return strcmp(WIFI_SSID, "CHANGE_ME") != 0; }
 static void netTask(void*) {
   uint32_t lastWifi = 0, lastMqtt = 0; bool otaOn = false;
   char avail[80]; snprintf(avail, sizeof avail, "%s/availability", baseTopic);
-  if (wifiConfigured()) { WiFi.mode(WIFI_STA); WiFi.setHostname("heltec-wh65b"); WiFi.setAutoReconnect(true); WiFi.begin(WIFI_SSID, WIFI_PASS); lastWifi = millis(); }
+  if (wifiConfigured()) {
+    WiFi.mode(WIFI_STA); WiFi.setHostname("heltec-wh65b");
+    WiFi.onEvent([](WiFiEvent_t e, WiFiEventInfo_t info) {
+      if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) Serial.printf("# wifi disconnected reason %d\n", info.wifi_sta_disconnected.reason);
+      else if (e == ARDUINO_EVENT_WIFI_STA_GOT_IP) Serial.printf("# wifi connected ip %s rssi %d\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+    });
+    int n = WiFi.scanNetworks(); bool seen = false;
+    for (int i = 0; i < n; i++) if (WiFi.SSID(i) == WIFI_SSID) { seen = true; Serial.printf("# wifi scan: '%s' ch %d rssi %d auth %d\n", WIFI_SSID, WiFi.channel(i), WiFi.RSSI(i), (int)WiFi.encryptionType(i)); }
+    if (!seen) Serial.printf("# wifi scan: '%s' not visible (%d networks seen)\n", WIFI_SSID, n);
+    WiFi.scanDelete();
+    WiFi.setAutoReconnect(true); WiFi.begin(WIFI_SSID, WIFI_PASS); lastWifi = millis();
+  }
   mqtt.setServer(MQTT_HOST, MQTT_PORT); mqtt.setBufferSize(1024); mqtt.setCallback(onMsg); mqtt.setSocketTimeout(4);
   for (;;) {
     if (!wifiConfigured()) { Msg* m; while (xQueueReceive(netQueue, &m, 0) == pdTRUE) free(m); vTaskDelay(500); continue; }
@@ -106,7 +117,8 @@ static void netTask(void*) {
           mqtt.publish(avail, "online", true);
           char s[96]; snprintf(s, sizeof s, "%s/set/#", baseTopic); mqtt.subscribe(s);
           discovery(); mqttUp = true;
-        }
+          Serial.println("# mqtt connected");
+        } else Serial.printf("# mqtt connect failed state %d\n", mqtt.state());
       }
       Msg* m; while (xQueueReceive(netQueue, &m, 0) == pdTRUE) free(m);
       vTaskDelay(100); continue;
