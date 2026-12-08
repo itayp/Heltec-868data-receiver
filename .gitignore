@@ -6,3 +6,4 @@ cap.err
 sketch/.pio/
 sketch/src/secrets.h
 ref/
+__pycache__/

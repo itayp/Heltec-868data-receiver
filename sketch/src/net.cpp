@@ -11,6 +11,9 @@ volatile bool netUp = false, mqttUp = false;
 volatile bool cmdReboot = false, cmdLabel = false;
 volatile int cmdProfile = -1;
 char cmdLabelText[48];
+volatile int cmdLed = -1, cmdSurveyMin = 0, cmdDisplay = 0, cmdPage = -1, cmdContrast = -1;
+volatile bool cmdSurveyFlag = false;
+char cmdSurveyLabel[20];
 static WiFiClient wc;
 static PubSubClient mqtt(wc);
 
@@ -35,6 +38,22 @@ static void onMsg(char* topic, uint8_t* p, unsigned int n) {
     else for (int i = 0; i < NPROF; i++) if (!strcmp(v, PROFILES[i].name)) idx = i;
     if (idx >= 0 && idx < NPROF) cmdProfile = idx;
   } else if (!strcmp(t, "set/reboot")) cmdReboot = true;
+  else if (!strcmp(t, "set/screenshot")) cmdDisplay = 4;
+  else if (!strcmp(t, "set/led")) cmdLed = (!strcmp(v, "on") || !strcmp(v, "1")) ? 1 : 0;
+  else if (!strcmp(t, "set/display")) {
+    if (!strcmp(v, "on")) cmdDisplay = 1;
+    else if (!strcmp(v, "off")) cmdDisplay = 2;
+    else if (!strcmp(v, "dump")) cmdDisplay = 3;
+    else if (!strcmp(v, "screenshot")) cmdDisplay = 4;
+    else if (v[0] == 'c') cmdContrast = constrain(atoi(v + 1), 0, 255);  // e.g. "c40"
+    else if (v[0] >= '1' && v[0] <= '9') { cmdPage = atoi(v) - 1; cmdDisplay = 1; }  // pages 1..6
+  } else if (!strcmp(t, "set/survey")) {  // payload: "<minutes> [label]" | "stop"
+    cmdSurveyLabel[0] = 0;
+    if (!strcmp(v, "stop")) cmdSurveyMin = -1;
+    else { int m = atoi(v); if (m < 1 || m > 120) m = 10; cmdSurveyMin = m;
+      const char* sp = strchr(v, ' '); if (!sp) sp = strchr(v, ','); if (sp) { while (*sp == ' ' || *sp == ',') sp++; strlcpy(cmdSurveyLabel, sp, sizeof cmdSurveyLabel); } }
+    cmdSurveyFlag = true;
+  }
 }
 
 struct Ent { const char* key; const char* name; const char* topic; const char* tpl; const char* unit; const char* dc; const char* sc; bool diag; };
@@ -96,7 +115,7 @@ static void netTask(void*) {
     WiFi.scanDelete();
     WiFi.setAutoReconnect(true); WiFi.begin(WIFI_SSID, WIFI_PASS); lastWifi = millis();
   }
-  mqtt.setServer(MQTT_HOST, MQTT_PORT); mqtt.setBufferSize(1024); mqtt.setCallback(onMsg); mqtt.setSocketTimeout(4);
+  mqtt.setServer(MQTT_HOST, MQTT_PORT); mqtt.setBufferSize(1700); mqtt.setCallback(onMsg); mqtt.setSocketTimeout(4);
   for (;;) {
     if (!wifiConfigured()) { Msg* m; while (xQueueReceive(netQueue, &m, 0) == pdTRUE) free(m); vTaskDelay(500); continue; }
     netUp = WiFi.status() == WL_CONNECTED;

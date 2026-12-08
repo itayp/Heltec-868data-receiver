@@ -7,7 +7,7 @@ decoding it and publishing over Wi-Fi/MQTT with diagnostics. Measured on the ben
 - `sketch/` PlatformIO project. `src/profiles.h` radio profiles (add devices here), `src/decoders.h` one decoder per device,
   `src/main.cpp` radio loop + stats (core 1), `src/net.cpp` Wi-Fi/MQTT/HA discovery/OTA task (core 0; the radio never waits on the network),
   `src/pins.h` pins (FEM pins verified against Meshtastic heltec_v4 variant).
-- `capture.py` serial logger. `backup/` original flash image and `ref/` local copies of upstream sources (both not in git).
+- `tools/screenshot.py` OLED framebuffer over MQTT -> PNG. `tools/mqttpub.py` tiny publisher (board found automatically, or set `CHIP_ID`). `tools/shot.sh` webcam grab. `capture.py` serial logger. `backup/` original flash image and `ref/` local copies of upstream sources (both not in git).
 
 ## Setup and build
 ```
@@ -31,6 +31,26 @@ Host `heltec-wh65b.local` (override with `-e ota --upload-port <ip>`).
 - `availability` online/offline (LWT). Home Assistant discovery under `homeassistant/sensor/heltec_wh65b_<chip-id>/...` (one device "Heltec WH65B receiver").
 - Commands: `set/label` (retain it, e.g. `mosquitto_pub -r -t heltec-wh65b/<id>/set/label -m attic-29cm-plane`), `set/profile` (index or name from profiles.h, persisted),
   `set/reboot`. Label and profile are stored in NVS and survive reboot.
+
+## OLED + button UI (fw 0.3.0)
+Built-in 128x64 SSD1306 (Vext GPIO36 active-low, SDA 17, SCL 18, RST 21) and the PRG button (GPIO0). White LED GPIO35 blinks 120 ms on every valid packet.
+Short press = next page, long press (0.8 s) = page action. Screen is blanked after 2 min without a press (first press only wakes it).
+The UI runs in its own low-priority task on core 0 and reads a snapshot of shared state; the radio loop never waits for it.
+1. **Weather** (default): big temperature, humidity, wind compass with arrow, avg/gust, rain counter, UV/lux, "last packet N s ago", moon/cloud/sun from lux, rain drops if the rain counter rose in the last hour.
+2. **Reception** (antenna test): success % over the last 40 expected 16 s slots, last packet RSSI bar with noise-floor marker, margin, hit/miss timeline, "next in N s", longest gap.
+3. **Channel**: 32 s scrolling graph of instantaneous RSSI (50 ms samples, 250 ms peaks) with ticks for valid packets.
+4. **Site survey**: long press starts a 10 min timed test (long press again cancels). Live countdown/score, then a score card with 1-5 stars (>=90% 5, >=75 4, >=55 3, >=30 2, else 1). The last 5 results (label, %, stars) are kept in NVS and listed on this page. Label = current label, so set the label first.
+5. **Packets**: last 4 packets (age, RSSI, OK/CRC/FAM/SHT, first bytes).
+6. **System**: Wi-Fi RSSI + IP, MQTT state, uptime, fw, label, profile, LED, chip id. Long press toggles "screen always on".
+
+Extra MQTT commands (`heltec-wh65b/<id>/...`): `set/led` on|off (persisted), `set/display` on|off|1..6|c<0-255 contrast>|dump|screenshot, `set/screenshot`,
+`set/survey` `<minutes> [label]` or `stop`. Survey results are published (not retained) to `survey`.
+Screenshots: `venv/bin/python tools/screenshot.py outdir [pages]` (page 0 = current screen) pulls the exact framebuffer (base64 on topic `screenshot`) and writes 4x PNGs.
+Boot also prints every page rendered with demo data as ASCII art on serial (`# ---- screen pageN ----`).
+
+## Credits
+Pin map and front-end details checked against the Meshtastic firmware `heltec_v4` variant (GPL-3.0); display via U8g2 (BSD-2-Clause); radio via RadioLib (MIT);
+WH65B frame layout from rtl_433 `fineoffset.c` (GPL-2.0-or-later). No code was copied from ropg/heltec_esp32_lora_v3 or Meshtastic's screen UI; the UI is original.
 
 ## Restore original firmware
 `venv/bin/esptool --port /dev/ttyACM0 write-flash 0 backup/flash_16MB.bin` (add `--flash-size 16MB` if asked). Backup sha256 in `backup/SHA256`.
