@@ -1,0 +1,8 @@
+venv/
+backup/
+*.log
+cap.err
+.pio/
+sketch/.pio/
+sketch/src/secrets.h
+src/secrets.h
