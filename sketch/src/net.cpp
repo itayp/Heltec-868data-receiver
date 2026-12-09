@@ -1,23 +1,28 @@
-// Network task (core 0): Wi-Fi, MQTT, Home Assistant discovery, ArduinoOTA. Never touches the radio.
+// Network task (core 0): Wi-Fi, setup AP + web UI, MQTT, Home Assistant discovery, ArduinoOTA. Never touches the radio.
 #include <WiFi.h>
+#include <ESPmDNS.h>
+#include <DNSServer.h>
 #include <PubSubClient.h>
 #include <ArduinoOTA.h>
 #include "shared.h"
+#include "state.h"
 #include "profiles.h"
-#include "secrets.h"
+#include "settings.h"
+#include "web.h"
 #include <strings.h>
 static const char* const PAGE_NAMES[] = {"Weather", "Reception", "Channel", "Survey", "Packets", "System"};
 
 QueueHandle_t netQueue;
-volatile bool netUp = false, mqttUp = false;
-volatile bool cmdReboot = false, cmdLabel = false;
+volatile bool netUp = false, mqttUp = false, apOn = false;
+volatile bool cmdReboot = false, cmdLabel = false, cmdSetup = false;
 volatile int cmdProfile = -1;
-char cmdLabelText[48];
+char cmdLabelText[48], apName[24];
 volatile int cmdLed = -1, cmdSurveyMin = 0, cmdDisplay = 0, cmdPage = -1, cmdContrast = -1, cmdTimeout = -1, cmdSvMin = 0;
 volatile bool cmdSurveyFlag = false;
 char cmdSurveyLabel[20];
 static WiFiClient wc;
 static PubSubClient mqtt(wc);
+static DNSServer dns;
 
 bool netPublish(const char* sub, const char* payload, bool retain) {
   Msg* m = (Msg*)malloc(sizeof(Msg));
@@ -40,6 +45,7 @@ static void onMsg(char* topic, uint8_t* p, unsigned int n) {
     else for (int i = 0; i < NPROF; i++) if (!strcmp(v, PROFILES[i].name)) idx = i;
     if (idx >= 0 && idx < NPROF) cmdProfile = idx;
   } else if (!strcmp(t, "set/reboot")) cmdReboot = true;
+  else if (!strcmp(t, "set/setup")) { if (!strcmp(v, "portal")) cmdSetup = true; }
   else if (!strcmp(t, "set/screenshot")) cmdDisplay = 4;
   else if (!strcmp(t, "set/led")) cmdLed = (!strcasecmp(v, "on") || !strcmp(v, "1")) ? 1 : 0;
   else if (!strcmp(t, "set/screen")) cmdDisplay = !strcasecmp(v, "on") ? 1 : 2;
@@ -70,17 +76,10 @@ static void onMsg(char* topic, uint8_t* p, unsigned int n) {
   }
 }
 
+
+// ---- Home Assistant discovery: common diagnostics + the entities of the selected device ----
 struct Ent { const char* key; const char* name; const char* topic; const char* tpl; const char* unit; const char* dc; const char* sc; bool diag; };
-static const Ent ENTS[] = {
-  {"temp", "Temperature", "wh65b", "temperature_C", "°C", "temperature", "measurement", false},
-  {"hum", "Humidity", "wh65b", "humidity", "%", "humidity", "measurement", false},
-  {"wind", "Wind speed", "wh65b", "wind_avg_m_s", "m/s", "wind_speed", "measurement", false},
-  {"gust", "Wind gust", "wh65b", "wind_max_m_s", "m/s", "wind_speed", "measurement", false},
-  {"wdir", "Wind direction", "wh65b", "wind_dir_deg", "°", nullptr, "measurement", false},
-  {"rain", "Rain total", "wh65b", "rain_mm", "mm", "precipitation", "total_increasing", false},
-  {"uv", "UV index", "wh65b", "uvi", nullptr, nullptr, "measurement", false},
-  {"lux", "Illuminance", "wh65b", "light_lux", "lx", "illuminance", "measurement", false},
-  {"batt", "Battery OK (1=ok)", "wh65b", "battery_ok", nullptr, nullptr, nullptr, false},
+static const Ent COMMON[] = {
   {"succ10", "Success % (10 min)", "stats", "success_pct_10m", "%", nullptr, "measurement", true},
   {"okw", "Valid packets (last min)", "stats", "ok_window", nullptr, nullptr, "measurement", true},
   {"badw", "Bad packets (last min)", "stats", "bad_window", nullptr, nullptr, "measurement", true},
@@ -92,32 +91,56 @@ static const Ent ENTS[] = {
   {"age", "Last valid packet age", "stats", "last_valid_age_s", "s", "duration", nullptr, true},
 };
 
-static void discovery() {
+static void entPublish(const Ent& e) {
   char t[160], p[900];
-  for (const Ent& e : ENTS) {
-    snprintf(t, sizeof t, "homeassistant/sensor/subgig_%s/%s/config", chipId, e.key);
-    int n = snprintf(p, sizeof p,
-      "{\"name\":\"%s\",\"uniq_id\":\"subgig_%s_%s\",\"stat_t\":\"%s/%s\",\"val_tpl\":\"{{ value_json.%s }}\","
-      "\"avty_t\":\"%s/availability\"",
-      e.name, chipId, e.key, baseTopic, e.topic, e.tpl, baseTopic);
-    if (e.unit) n += snprintf(p + n, sizeof p - n, ",\"unit_of_meas\":\"%s\"", e.unit);
-    if (e.dc) n += snprintf(p + n, sizeof p - n, ",\"dev_cla\":\"%s\"", e.dc);
-    if (e.sc) n += snprintf(p + n, sizeof p - n, ",\"stat_cla\":\"%s\"", e.sc);
-    if (e.diag) n += snprintf(p + n, sizeof p - n, ",\"ent_cat\":\"diagnostic\"");
-    n += snprintf(p + n, sizeof p - n,
-      ",\"dev\":{\"ids\":[\"subgig_%s\"],\"name\":\"SubGig Sniffer\",\"mf\":\"Heltec\",\"mdl\":\"WiFi LoRa 32 V4 (SX1262)\",\"sw\":\"%s\"}}",
-      chipId, FW_VERSION);
-    mqtt.publish(t, p, true);
-    mqtt.loop();
+  snprintf(t, sizeof t, "%s/sensor/subgig_%s/%s/config", cfg.haprefix, chipId, e.key);
+  int n = snprintf(p, sizeof p,
+    "{\"name\":\"%s\",\"uniq_id\":\"subgig_%s_%s\",\"stat_t\":\"%s/%s\",\"val_tpl\":\"{{ value_json.%s }}\","
+    "\"avty_t\":\"%s/availability\"",
+    e.name, chipId, e.key, baseTopic, e.topic, e.tpl, baseTopic);
+  if (e.unit) n += snprintf(p + n, sizeof p - n, ",\"unit_of_meas\":\"%s\"", e.unit);
+  if (e.dc) n += snprintf(p + n, sizeof p - n, ",\"dev_cla\":\"%s\"", e.dc);
+  if (e.sc) n += snprintf(p + n, sizeof p - n, ",\"stat_cla\":\"%s\"", e.sc);
+  if (e.diag) n += snprintf(p + n, sizeof p - n, ",\"ent_cat\":\"diagnostic\"");
+  n += snprintf(p + n, sizeof p - n,
+    ",\"dev\":{\"ids\":[\"subgig_%s\"],\"name\":\"%s\",\"mf\":\"Heltec\",\"mdl\":\"WiFi LoRa 32 V4 (SX1262)\",\"sw\":\"%s\"}}",
+    chipId, cfg.devname, FW_VERSION);
+  mqtt.publish(t, p, true);
+  mqtt.loop();
+}
+static int discProfile = -1;
+// Publishes entities of the current device and removes (empty retained config) those of other devices.
+static void discoveryDevice() {
+  int pi = curProfile; const Device* cur = PROFILES[pi].device;
+  for (int d = 0; d < NDEVICES; d++) {
+    if (DEVICES[d] == cur) continue;
+    for (int i = 0; i < DEVICES[d]->nents; i++) {
+      const HaEnt& h = DEVICES[d]->ents[i]; bool shared = false;
+      for (int k = 0; k < cur->nents; k++) if (!strcmp(cur->ents[k].key, h.key)) shared = true;
+      if (shared) continue;
+      char t[160]; snprintf(t, sizeof t, "%s/sensor/subgig_%s/%s/config", cfg.haprefix, chipId, h.key);
+      mqtt.publish(t, "", true); mqtt.loop();
+    }
   }
+  for (int i = 0; i < cur->nents; i++) {
+    const HaEnt& h = cur->ents[i];
+    Ent e = {h.key, h.name, cur->topic, h.tpl, h.unit, h.dc, h.sc, false};
+    entPublish(e);
+  }
+  discProfile = pi;
+  Serial.printf("# discovery for device %s (%d entities)\n", cur->id, cur->nents);
+}
+static void discovery() {
+  for (const Ent& e : COMMON) entPublish(e);
+  discoveryDevice();
 }
 
 static void ctl(const char* comp, const char* key, const char* name, const char* extra) {
   char t[160], p[1000];
-  snprintf(t, sizeof t, "homeassistant/%s/subgig_%s/%s/config", comp, chipId, key);
+  snprintf(t, sizeof t, "%s/%s/subgig_%s/%s/config", cfg.haprefix, comp, chipId, key);
   snprintf(p, sizeof p, "{\"name\":\"%s\",\"uniq_id\":\"subgig_%s_%s\",\"avty_t\":\"%s/availability\",%s,"
-    "\"dev\":{\"ids\":[\"subgig_%s\"],\"name\":\"SubGig Sniffer\",\"mf\":\"Heltec\",\"mdl\":\"WiFi LoRa 32 V4 (SX1262)\",\"sw\":\"%s\"}}",
-    name, chipId, key, baseTopic, extra, chipId, FW_VERSION);
+    "\"dev\":{\"ids\":[\"subgig_%s\"],\"name\":\"%s\",\"mf\":\"Heltec\",\"mdl\":\"WiFi LoRa 32 V4 (SX1262)\",\"sw\":\"%s\"}}",
+    name, chipId, key, baseTopic, extra, chipId, cfg.devname, FW_VERSION);
   mqtt.publish(t, p, true); mqtt.loop();
 }
 static void discoveryControls() {
@@ -142,41 +165,87 @@ static void discoveryControls() {
   ctl("sensor", "survey_state", "Survey state", x);
 }
 
-static bool wifiConfigured() { return strcmp(WIFI_SSID, "CHANGE_ME") != 0; }
+
+static void wifiBegin() {
+  WiFi.disconnect(); WiFi.begin(cfg.ssid, cfg.wpass);
+}
+static void apStart(bool forced, uint32_t now, bool& apForced, uint32_t& apSince) {
+  WiFi.mode(cfg.ssid[0] ? WIFI_AP_STA : WIFI_AP);
+  WiFi.softAP(apName);
+  delay(100);
+  dns.setErrorReplyCode(DNSReplyCode::NoError); dns.start(53, "*", WiFi.softAPIP());
+  apOn = true; apForced = forced; apSince = now; cmdDisplay = 1;
+  Serial.printf("# setup AP '%s' at %s (%s)\n", apName, WiFi.softAPIP().toString().c_str(), forced ? "requested" : "wifi down");
+  // AP+STA: the STA side keeps retrying the configured network (net task re-issues begin() every 20 s)
+}
+static void apStop() {
+  dns.stop(); WiFi.softAPdisconnect(true); apOn = false;
+  Serial.println("# setup AP closed");
+}
 
 static void netTask(void*) {
-  uint32_t lastWifi = 0, lastMqtt = 0; bool otaOn = false;
+  uint32_t lastWifi = 0, lastMqtt = 0, downSince = millis(), apSince = 0; bool otaOn = false, wasUp = false, apForced = false;
   char avail[80]; snprintf(avail, sizeof avail, "%s/availability", baseTopic);
-  if (wifiConfigured()) {
-    WiFi.mode(WIFI_STA); WiFi.setHostname("subgig-sniffer");
-    WiFi.onEvent([](WiFiEvent_t e, WiFiEventInfo_t info) {
-      if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) Serial.printf("# wifi disconnected reason %d\n", info.wifi_sta_disconnected.reason);
-      else if (e == ARDUINO_EVENT_WIFI_STA_GOT_IP) Serial.printf("# wifi connected ip %s rssi %d\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
-    });
+  snprintf(apName, sizeof apName, "SubGig-Setup-%s", chipId + strlen(chipId) - 4);
+  WiFi.persistent(false); WiFi.setHostname(cfg.host);
+  WiFi.onEvent([](WiFiEvent_t e, WiFiEventInfo_t info) {
+    if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) Serial.printf("# wifi disconnected reason %d\n", info.wifi_sta_disconnected.reason);
+    else if (e == ARDUINO_EVENT_WIFI_STA_GOT_IP) Serial.printf("# wifi connected ip %s rssi %d\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+  });
+  bool conf = cfg.ssid[0] != 0;
+  WiFi.mode(WIFI_STA);
+  if (conf) {
     int n = WiFi.scanNetworks(); bool seen = false;
-    for (int i = 0; i < n; i++) if (WiFi.SSID(i) == WIFI_SSID) { seen = true; Serial.printf("# wifi scan: '%s' ch %d rssi %d auth %d\n", WIFI_SSID, WiFi.channel(i), WiFi.RSSI(i), (int)WiFi.encryptionType(i)); }
-    if (!seen) Serial.printf("# wifi scan: '%s' not visible (%d networks seen)\n", WIFI_SSID, n);
+    for (int i = 0; i < n; i++) if (WiFi.SSID(i) == cfg.ssid) { seen = true; Serial.printf("# wifi scan: '%s' ch %d rssi %d auth %d\n", cfg.ssid, WiFi.channel(i), WiFi.RSSI(i), (int)WiFi.encryptionType(i)); }
+    if (!seen) Serial.printf("# wifi scan: '%s' not visible (%d networks seen)\n", cfg.ssid, n);
     WiFi.scanDelete();
-    WiFi.setAutoReconnect(true); WiFi.begin(WIFI_SSID, WIFI_PASS); lastWifi = millis();
+    WiFi.setAutoReconnect(true); wifiBegin(); lastWifi = millis();
   }
-  mqtt.setServer(MQTT_HOST, MQTT_PORT); mqtt.setBufferSize(1700); mqtt.setCallback(onMsg); mqtt.setSocketTimeout(4);
+  webBegin();
+  // not configured (or no admin password yet): the setup AP opens immediately and stays until settings are saved
+  bool needSetup = !conf || !cfg.admin[0];
+  if (needSetup) apStart(false, millis(), apForced, apSince);
+  if (cfg.mhost[0]) mqtt.setServer(cfg.mhost, cfg.mport);
+  mqtt.setBufferSize(1700); mqtt.setCallback(onMsg); mqtt.setSocketTimeout(4);
   for (;;) {
-    if (!wifiConfigured()) { Msg* m; while (xQueueReceive(netQueue, &m, 0) == pdTRUE) free(m); vTaskDelay(500); continue; }
-    netUp = WiFi.status() == WL_CONNECTED;
-    if (!netUp) {
-      mqttUp = false;
-      if (millis() - lastWifi > 20000) { lastWifi = millis(); WiFi.disconnect(); WiFi.begin(WIFI_SSID, WIFI_PASS); }
-      Msg* m; while (xQueueReceive(netQueue, &m, 0) == pdTRUE) free(m);
-      vTaskDelay(500); continue;
+    uint32_t now = millis();
+    bool up = conf && WiFi.status() == WL_CONNECTED;
+    netUp = up;
+    if (up && !wasUp) { wasUp = true; Serial.printf("# net up, free heap %lu\n", (unsigned long)ESP.getFreeHeap()); }
+    if (!up && wasUp) { wasUp = false; downSince = now; mqttUp = false; }
+    // ---- setup AP policy ----
+    if (!apOn) {
+      if (cmdSetup) { cmdSetup = false; apStart(true, now, apForced, apSince); }
+      else if (conf && !up && now - downSince >= cfg.apDelay * 1000UL) apStart(false, now, apForced, apSince);
+    } else {
+      cmdSetup = false;
+      if (!needSetup && conf && up && !apForced) apStop();                         // router came back: close the AP
+      else if (!needSetup && apForced && now - apSince > 15 * 60000UL) apStop();   // requested portal times out
     }
-    if (!otaOn) { ArduinoOTA.setHostname("subgig-sniffer"); ArduinoOTA.setPassword(OTA_PASS); ArduinoOTA.begin(); otaOn = true; }
-    ArduinoOTA.handle();
+    if (apOn) dns.processNextRequest();
+    webLoop();
+    if (!conf) { Msg* m; while (xQueueReceive(netQueue, &m, 0) == pdTRUE) free(m); vTaskDelay(10); continue; }
+    if (!up) {
+      mqttUp = false;
+      if (now - lastWifi > 20000) { lastWifi = now; wifiBegin(); }
+      Msg* m; while (xQueueReceive(netQueue, &m, 0) == pdTRUE) free(m);
+      vTaskDelay(10); continue;
+    }
+    if (!otaOn) {
+      if (cfg.admin[0]) { ArduinoOTA.setHostname(cfg.host); ArduinoOTA.setPassword(cfg.admin); ArduinoOTA.begin(); }
+      else MDNS.begin(cfg.host);
+      MDNS.addService("http", "tcp", 80);
+      otaOn = true;
+    }
+    if (cfg.admin[0]) ArduinoOTA.handle();
+    if (!cfg.mhost[0]) { Msg* m; while (xQueueReceive(netQueue, &m, 0) == pdTRUE) free(m); vTaskDelay(20); continue; }
     if (!mqtt.connected()) {
       mqttUp = false;
-      if (millis() - lastMqtt > 10000 || lastMqtt == 0) {
-        lastMqtt = millis();
-        char cid[40]; snprintf(cid, sizeof cid, "subgig-sniffer-%s", chipId);
-        if (mqtt.connect(cid, MQTT_USER, MQTT_PASS, avail, 1, true, "offline")) {
+      if (now - lastMqtt > 10000 || lastMqtt == 0) {
+        lastMqtt = now;
+        char cid[48]; snprintf(cid, sizeof cid, "subgig-sniffer-%s", chipId);
+        bool ok = cfg.muser[0] ? mqtt.connect(cid, cfg.muser, cfg.mpass, avail, 1, true, "offline") : mqtt.connect(cid, nullptr, nullptr, avail, 1, true, "offline");
+        if (ok) {
           mqtt.publish(avail, "online", true);
           char s[96]; snprintf(s, sizeof s, "%s/set/#", baseTopic); mqtt.subscribe(s);
           discovery(); discoveryControls(); mqttUp = true;
@@ -184,15 +253,16 @@ static void netTask(void*) {
         } else Serial.printf("# mqtt connect failed state %d\n", mqtt.state());
       }
       Msg* m; while (xQueueReceive(netQueue, &m, 0) == pdTRUE) free(m);
-      vTaskDelay(100); continue;
+      vTaskDelay(20); continue;
     }
     mqtt.loop();
+    if (curProfile != discProfile) discoveryDevice();   // profile (device) changed: follow it in HA
     Msg* m;
-    if (xQueueReceive(netQueue, &m, 50 / portTICK_PERIOD_MS) == pdTRUE) { mqtt.publish(m->topic, m->payload, m->retain); free(m); }
+    if (xQueueReceive(netQueue, &m, 10 / portTICK_PERIOD_MS) == pdTRUE) { mqtt.publish(m->topic, m->payload, m->retain); free(m); }
   }
 }
 
 void netStart() {
   netQueue = xQueueCreate(16, sizeof(Msg*));
-  xTaskCreatePinnedToCore(netTask, "net", 10240, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(netTask, "net", 12288, nullptr, 1, nullptr, 0);
 }

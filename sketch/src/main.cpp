@@ -9,6 +9,7 @@
 #include "profiles.h"
 #include "shared.h"
 #include "state.h"
+#include "settings.h"
 
 char chipId[16], baseTopic[48], label[48] = "";
 Snap S;
@@ -21,6 +22,7 @@ volatile bool rxFlag = false;
 IRAM_ATTR void onRx() { rxFlag = true; }
 
 int cur = 0;
+volatile int curProfile = 0;
 uint32_t totOK = 0, totBad = 0, totAll = 0;
 uint32_t winOK = 0, winBad = 0, winAll = 0, winMaxGap = 0;
 float winRssi[64]; int winRssiN = 0;
@@ -109,7 +111,9 @@ bool applyProfile(int i) {
   if (s == 0) s = radio.setDio2AsRfSwitch(true);
   if (s == 0) s = radio.setRxBoostedGainMode(true);
   if (s == 0) { radio.setPacketReceivedAction(onRx); s = radio.startReceive(); }
-  portENTER_CRITICAL(&sMux); strlcpy(S.profile, p.name, sizeof S.profile); portEXIT_CRITICAL(&sMux);
+  curProfile = i;
+  portENTER_CRITICAL(&sMux); strlcpy(S.profile, p.name, sizeof S.profile); strlcpy(S.devName, p.device->id, sizeof S.devName); S.haveWx = S.haveWx && p.device->wx; S.wxCapable = p.device->wx != nullptr; portEXIT_CRITICAL(&sMux);
+  prevRain = -1;
   Serial.printf("# profile %d %s f=%.3f br=%.2f dev=%.1f bw=%.1f len=%d -> %d\n", i, p.name, p.freq, p.br, p.dev, p.bw, p.len, s);
   return s == 0;
 }
@@ -148,7 +152,8 @@ void setup() {
   Serial.begin(115200);
   delay(2000);
   snprintf(chipId, sizeof chipId, "%012llx", ESP.getEfuseMac());
-  snprintf(baseTopic, sizeof baseTopic, "subgig/%s", chipId);
+  cfgLoad();
+  snprintf(baseTopic, sizeof baseTopic, "%s/%s", cfg.prefix, chipId);
   prefs.begin("wh65b", false);
   prefs.getString("label", label, sizeof label);
   cur = prefs.getInt("profile", 0); if (cur < 0 || cur >= NPROF) cur = 0;
@@ -200,7 +205,7 @@ void loop() {
     int s = radio.readData(buf, len);
     float rssi = radio.getRSSI();
     char hex[140]; for (int i = 0; i < len; i++) sprintf(hex + 2 * i, "%02x", buf[i]);
-    char fields[420] = ""; int r = p.decode ? p.decode(buf, len, fields, sizeof fields) : DEC_RAW_ONLY;
+    char fields[420] = ""; int r = p.device->decode ? p.device->decode(buf, len, fields, sizeof fields) : DEC_RAW_ONLY;
     bool valid = r == DEC_OK;
     totAll++; winAll++;
     uint32_t sinceValid = lastValidMs ? now - lastValidMs : 0;
@@ -216,20 +221,15 @@ void loop() {
       if (winRssiN < 64) winRssi[winRssiN++] = rssi;
       if (ledEnabled) { digitalWrite(LED_PIN, HIGH); ledOffAt = now + 120; }
       markPending = true;
-      // weather snapshot (re-read fields from the raw bytes; decoder-specific for WH65B)
-      if (p.decode == decode_wh65b) {
-        const uint8_t* b = buf;
-        int traw = ((b[3] & 7) << 8) | b[4]; int wsr = b[6] | ((b[3] & 0x10) << 4); int uv = (b[10] << 8) | b[11];
-        static const int up[] = {432, 851, 1210, 1570, 2017, 2450, 2761, 3100, 3512, 3918, 4277, 4650, 5029};
-        int uvi = 0; while (uvi < 13 && up[uvi] < uv) uvi++;
-        float rain = ((b[8] << 8) | b[9]) * 0.254f;
+      // weather snapshot for the OLED (only devices that provide a wx extractor)
+      Wx w;
+      if (p.device->wx && p.device->wx(buf, w)) {
         portENTER_CRITICAL(&sMux);
-        S.haveWx = true; S.temp = (traw - 400) * 0.1f; S.hum = b[5]; S.wdir = b[2] | ((b[3] & 0x80) << 1);
-        S.wavg = wsr * 0.125f * 0.51f; S.wgust = b[7] * 0.51f; S.rain = rain; S.uvi = uvi;
-        S.lux = ((b[12] << 16) | (b[13] << 8) | b[14]) * 0.1f; S.battOk = !((b[3] >> 3) & 1);
-        if (prevRain >= 0 && rain > prevRain + 0.05f) S.rainRiseMs = now;
+        S.haveWx = true; S.temp = w.temp; S.hum = w.hum; S.wdir = w.wdir; S.wavg = w.wavg; S.wgust = w.wgust; S.rain = w.rain;
+        S.uvi = w.uvi; S.lux = w.lux; S.battOk = w.battOk;
+        if (prevRain >= 0 && w.rain > prevRain + 0.05f) S.rainRiseMs = now;
         portEXIT_CRITICAL(&sMux);
-        prevRain = rain;
+        prevRain = w.rain;
       }
       // slot timeline
       portENTER_CRITICAL(&sMux);
@@ -244,7 +244,7 @@ void loop() {
     } else { totBad++; winBad++; }
     Serial.printf("RX %lu st=%d rssi=%.0f res=%d(%s) %s %s\n", now, s, rssi, r, FAIL_NAMES[r], hex, fields);
     char j[640];
-    if (valid) { snprintf(j, sizeof j, "{%s,\"rssi\":%.0f,\"label\":\"%s\"}", fields, rssi, label); netPublish("wh65b", j); }
+    if (valid) { snprintf(j, sizeof j, "{%s,\"rssi\":%.0f,\"label\":\"%s\"}", fields, rssi, label); netPublish(p.device->topic, j); }
     snprintf(j, sizeof j, "{\"rssi\":%.0f,\"valid\":%s,\"fail\":\"%s\",\"hex\":\"%s\",\"profile\":\"%s\",\"since_valid_ms\":%lu,\"label\":\"%s\",\"uptime_s\":%lu}",
       rssi, valid ? "true" : "false", FAIL_NAMES[r], hex, p.name, sinceValid, label, now / 1000);
     netPublish("packet", j);

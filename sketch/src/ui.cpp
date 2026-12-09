@@ -20,6 +20,7 @@ static uint32_t lastPress = 0, toastUntil = 0;
 static char toast[24];
 static bool showCard = false; static uint32_t seenSvDone = 0;
 static Preferences uprefs;
+volatile int uiTimeoutS = 120, uiContrast = 120;
 static const uint8_t* const F_BIG = u8g2_font_logisoso24_tn;
 
 static void T(int x, int y, const uint8_t* font, const char* s) { u8g2.setFont(font); u8g2.drawStr(x, y, s); }
@@ -52,7 +53,8 @@ static int rssiX(float r, int w) { return constrain((int)((r + 110) * w / 80.0f)
 
 static void pageWeather(const Snap& s) {
   header("WEATHER", 0, s);
-  if (!s.haveWx) { T(0, 36, u8g2_font_helvB10_tr, "waiting for"); T(0, 50, u8g2_font_helvB10_tr, "WH65B packet..."); return; }
+  if (!s.haveWx) { if (!s.wxCapable) { T(0, 30, u8g2_font_helvB10_tr, "raw sniffer"); T(0, 44, u8g2_font_6x10_tf, "no weather decoder"); T(0, 56, u8g2_font_6x10_tf, "see Packets page"); return; }
+    T(0, 36, u8g2_font_helvB10_tr, "waiting for"); char w[24]; snprintf(w, sizeof w, "%.8s packet...", s.devName); T(0, 50, u8g2_font_helvB10_tr, w); return; }
   uint32_t age = s.lastValidMs ? (s.now - s.lastValidMs) / 1000 : 999;
   Tf(0, 5 + 0, u8g2_font_4x6_tf, "");
   char b[32]; snprintf(b, sizeof b, "%lus ago", (unsigned long)age); T(64, 5, u8g2_font_4x6_tf, b);
@@ -169,6 +171,7 @@ static void pageSystem(const Snap& s, uint32_t now) {
   header("SYSTEM", 5, s);
   char b[40];
   if (WiFi.status() == WL_CONNECTED) snprintf(b, sizeof b, "WiFi %d %s", WiFi.RSSI(), WiFi.localIP().toString().c_str()); else snprintf(b, sizeof b, "WiFi: not connected");
+  if (apOn && WiFi.status() != WL_CONNECTED) snprintf(b, sizeof b, "AP %s", apName);
   T(0, 14, u8g2_font_5x7_tf, b);
   snprintf(b, sizeof b, "MQTT %s", mqttUp ? "connected" : "down"); T(0, 22, u8g2_font_5x7_tf, b);
   uint32_t u = now / 1000; snprintf(b, sizeof b, "up %lud %02lu:%02lu:%02lu  fw %s", u / 86400, u / 3600 % 24, u / 60 % 60, u % 60, FW_VERSION); T(0, 30, u8g2_font_5x7_tf, b);
@@ -186,7 +189,10 @@ static void render(const Snap& s, int pg, bool card) {
     case 0: pageWeather(s); break; case 1: pageReception(s); break; case 2: pageChannel(s); break;
     case 3: pageSurvey(s, card); break; case 4: pagePackets(s); break; default: pageSystem(s, s.now); break;
   }
-  // page pips along the bottom-right
+  if (apOn && (millis() / 4000) % 2 == 0) {   // setup AP banner, 4 s on / 4 s off
+    u8g2.setDrawColor(0); u8g2.drawBox(0, 40, 128, 24); u8g2.setDrawColor(1); u8g2.drawFrame(0, 40, 128, 24);
+    u8g2.setFont(u8g2_font_6x10_tf); u8g2.drawStr(3, 51, apName); u8g2.drawStr(3, 62, "http://192.168.4.1");
+  }
   if (millis() < toastUntil) { u8g2.setDrawColor(1); u8g2.drawBox(0, 53, 128, 11); u8g2.setDrawColor(0); u8g2.setFont(u8g2_font_6x10_tf); u8g2.drawStr(4, 62, toast); u8g2.setDrawColor(1); }
 }
 
@@ -227,7 +233,7 @@ static void longPress(const Snap& s) {
       say(s.svState == 1 ? "survey cancelled" : "survey started"); showCard = false; break;
     case 5:
       if (timeoutS) { prevTimeoutS = timeoutS; timeoutS = 0; } else timeoutS = prevTimeoutS ? prevTimeoutS : 120;
-      uprefs.putInt("timeout", timeoutS); if (timeoutS) uprefs.putInt("prevto", timeoutS);
+      uprefs.putInt("timeout", timeoutS); uiTimeoutS = timeoutS; if (timeoutS) uprefs.putInt("prevto", timeoutS);
       say(timeoutS ? "screen auto-off" : "screen always on"); break;
     default: say("(no action here)"); break;
   }
@@ -251,16 +257,23 @@ static void uiTask(void*) {
   pinMode(BTN_PIN, INPUT_PULLUP);
   u8g2.begin(); u8g2.setBusClock(400000); 
   uprefs.begin("ui", false); timeoutS = uprefs.getInt("timeout", 120); prevTimeoutS = uprefs.getInt("prevto", 120); contrast = uprefs.getInt("contrast", 120);
+  uiTimeoutS = timeoutS; uiContrast = contrast;
   u8g2.setContrast(contrast);
   u8g2.clearBuffer();
   { char fw[16]; snprintf(fw, sizeof fw, "fw %s", FW_VERSION);
     u8g2.setFont(u8g2_font_helvB14_tr); u8g2.drawStr((128 - u8g2.getStrWidth("SubGig")) / 2, 26, "SubGig");
     u8g2.setFont(u8g2_font_6x10_tf); u8g2.drawStr((128 - u8g2.getStrWidth("Sniffer")) / 2, 40, "Sniffer");
-    u8g2.drawStr((128 - u8g2.getStrWidth(fw)) / 2, 58, fw); }
+    u8g2.drawStr((128 - u8g2.getStrWidth(fw)) / 2, 50, fw); u8g2.setFont(u8g2_font_4x6_tf); u8g2.drawStr(10, 62, "hold PRG 5s: Wi-Fi setup"); }
   u8g2.sendBuffer();
   lastPress = millis();
-  vTaskDelay(1500 / portTICK_PERIOD_MS);
-  vTaskDelay(2500 / portTICK_PERIOD_MS);
+  // setup window: hold PRG for 5 s within ~8 s after boot (press it AFTER reset; holding it during reset enters ROM download mode)
+  { uint32_t t0 = millis(), held = 0;
+    while (millis() - t0 < 8000) {
+      if (digitalRead(BTN_PIN) == LOW) { if (!held) held = millis(); if (millis() - held >= 5000) { cmdSetup = true; Serial.println("# setup requested by button"); break; }
+        u8g2.drawBox(10, 63, (millis() - held) * 108 / 5000, 1); u8g2.sendBuffer(); }
+      else held = 0;
+      vTaskDelay(20 / portTICK_PERIOD_MS);
+    } }
   // boot layout check: render every page with demo data and dump it as ASCII art on serial
   for (int pg = 0; pg < NPAGES; pg++) {
     Snap d = demo(0); render(d, pg, false); char nmb[16]; snprintf(nmb, sizeof nmb, "page%d", pg + 1); dumpAscii(nmb);
@@ -283,8 +296,8 @@ static void uiTask(void*) {
       int c = cmdDisplay; cmdDisplay = 0;
       if (c == 1) { wake(); } else if (c == 2) { screenOff(); } else if (c == 3) { Snap s; portENTER_CRITICAL(&sMux); s = S; portEXIT_CRITICAL(&sMux); s.now = millis(); render(s, page, showCard); dumpAscii("current"); } else if (c == 4) { screenshot(); }
     }
-    if (cmdContrast >= 0) { contrast = cmdContrast; cmdContrast = -1; u8g2.setContrast(contrast); uprefs.putInt("contrast", contrast); }
-    if (cmdTimeout >= 0) { timeoutS = constrain((int)cmdTimeout, 0, 3600); cmdTimeout = -1; uprefs.putInt("timeout", timeoutS); if (timeoutS) { prevTimeoutS = timeoutS; uprefs.putInt("prevto", timeoutS); } lastPress = millis(); }
+    if (cmdContrast >= 0) { contrast = cmdContrast; uiContrast = contrast; cmdContrast = -1; u8g2.setContrast(contrast); uprefs.putInt("contrast", contrast); }
+    if (cmdTimeout >= 0) { timeoutS = constrain((int)cmdTimeout, 0, 3600); uiTimeoutS = timeoutS; cmdTimeout = -1; uprefs.putInt("timeout", timeoutS); if (timeoutS) { prevTimeoutS = timeoutS; uprefs.putInt("prevto", timeoutS); } lastPress = millis(); }
     if (cmdPage >= 0) { page = cmdPage % NPAGES; cmdPage = -1; showCard = false; lastRender = 0; Serial.printf("# page -> %d\n", page + 1); }
     if (screenOn && timeoutS > 0 && (int32_t)(now - lastPress) > timeoutS * 1000 && !down) { screenOff(); Serial.println("# screen off"); }
     { static int lp = -1, lt = -1, lc = -1; static bool lo = false; static uint32_t lastPub = 0;

@@ -1,6 +1,6 @@
 #pragma once
 #include <Arduino.h>
-#define FW_VERSION "0.5.0"
+#define FW_VERSION "0.6.0"
 struct Msg { char topic[96]; char payload[1400]; bool retain; };
 extern QueueHandle_t netQueue;          // radio -> net: messages to publish
 extern char chipId[16];                 // 12 hex chars
@@ -25,3 +25,10 @@ extern volatile int cmdPage;            // -1 none, else page index 0..5
 extern volatile int cmdContrast;        // -1 none, else 0..255
 extern volatile int cmdTimeout;         // -1 none, else screen timeout seconds (0 = always on)
 extern volatile int cmdSvMin;           // 0 none, else default survey minutes (1..60)
+// ---- setup / web (fw 0.6) ----
+extern volatile bool cmdSetup;          // open the setup AP now (button hold, MQTT set/setup portal, web)
+extern volatile bool apOn;              // setup AP currently active
+extern char apName[24];                 // AP SSID (SubGig-Setup-XXXX)
+extern volatile int curProfile;         // active radio profile index (set by radio task; net task follows it for HA discovery)
+extern volatile int uiTimeoutS, uiContrast;  // mirrored by the UI task for the web page
+extern uint32_t totOK, totBad, totAll;  // radio counters (read-only elsewhere)

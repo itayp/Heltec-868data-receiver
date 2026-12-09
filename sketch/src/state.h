@@ -19,7 +19,7 @@ struct Snap {
   uint32_t svStart, svDur; uint16_t svOk, svExpected; int8_t svMedRssi, svMedNoise; uint32_t svGapMs;
   SurveyResult res[5]; uint8_t nres;     // res[0] newest
   uint32_t svDone;                       // counter, increments at each finished survey
-  char label[48]; char profile[16];
+  char label[48]; char profile[16]; char devName[16]; bool wxCapable;
   bool ledOn; uint8_t svMinDefault;
 };
 extern Snap S;
