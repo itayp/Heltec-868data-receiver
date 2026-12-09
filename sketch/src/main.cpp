@@ -27,9 +27,10 @@ float winRssi[64]; int winRssiN = 0;
 float winNoise[128]; int winNoiseN = 0;
 uint32_t lastValidMs = 0, lastPktMs = 0;
 uint8_t ring[10]; int ringN = 0, ringPos = 0;
-bool ledEnabled = true; uint32_t ledOffAt = 0;
+bool ledEnabled = true; uint32_t ledOffAt = 0, lastRadioState = 0;
 float noiseRing[40]; int noiseRingN = 0, noiseRingPos = 0;
 float prevRain = -1;
+int svDefaultMin = 10;
 
 // ---- site survey (radio task only) ----
 struct Survey { bool active = false; uint32_t start = 0, dur = 0, lastValid = 0, maxGap = 0; uint16_t ok = 0; uint16_t hr[121], hn[121]; uint32_t nn = 0; char lbl[20]; uint8_t mins = 10; } sv;
@@ -70,9 +71,10 @@ void finishSurvey(uint32_t now, bool completed) {
   prefs.putBytes("surv", blob, sizeof blob);
   char j[420];
   snprintf(j, sizeof j, "{\"label\":\"%s\",\"minutes\":%u,\"success_pct\":%d,\"ok\":%u,\"expected\":%lu,\"rssi_median\":%d,\"noise_floor\":%d,\"margin_db\":%d,"
-    "\"longest_gap_s\":%u,\"stars\":%u,\"profile\":\"%s\",\"fw\":\"%s\"}", r.label, r.mins, pct, sv.ok, (unsigned long)expected, rm, nm, r.margin, r.gapS, r.stars, PROFILES[cur].name, FW_VERSION);
+    "\"longest_gap_s\":%u,\"stars\":%u,\"profile\":\"%s\",\"fw\":\"%s\",\"finished_uptime_s\":%lu}", r.label, r.mins, pct, sv.ok, (unsigned long)expected, rm, nm, r.margin, r.gapS, r.stars, PROFILES[cur].name, FW_VERSION, (unsigned long)(now / 1000));
   Serial.printf("# survey done %s\n", j);
   netPublish("survey", j, false);
+  netPublish("survey/last", j, true);
 }
 
 void startSurvey(int minutes, const char* lbl) {
@@ -150,7 +152,7 @@ void setup() {
   prefs.begin("wh65b", false);
   prefs.getString("label", label, sizeof label);
   cur = prefs.getInt("profile", 0); if (cur < 0 || cur >= NPROF) cur = 0;
-  ledEnabled = prefs.getBool("led", true);
+  ledEnabled = prefs.getBool("led", true); svDefaultMin = constrain(prefs.getInt("svmin", 10), 1, 60); S.svMinDefault = svDefaultMin;
   uint8_t blob[1 + 5 * sizeof(SurveyResult)];
   if (prefs.getBytes("surv", blob, sizeof blob) == sizeof blob && blob[0] <= 5) { S.nres = blob[0]; memcpy(S.res, blob + 1, 5 * sizeof(SurveyResult)); }
   strlcpy(S.label, label, sizeof S.label); S.ledOn = ledEnabled;
@@ -179,8 +181,16 @@ void loop() {
     if (m < 0) { if (sv.active) finishSurvey(now, false); }
     else if (sv.active) finishSurvey(now, false);   // a second start request cancels the running one
     else if (m > 0) startSurvey(m, cmdSurveyLabel);
-    else startSurvey(10, "");
+    else startSurvey(svDefaultMin, "");
   }
+  if (cmdSvMin > 0) { svDefaultMin = cmdSvMin; cmdSvMin = 0; prefs.putInt("svmin", svDefaultMin); portENTER_CRITICAL(&sMux); S.svMinDefault = svDefaultMin; portEXIT_CRITICAL(&sMux); lastRadioState = 0; }
+  { static int lLed = -1, lSt = -1, lMin = -1; int st = sv.active ? 1 : 0;
+    if (lLed != ledEnabled || lSt != st || lMin != svDefaultMin || (sv.active && now - lastRadioState > 10000) || now - lastRadioState > 30000) {
+      lLed = ledEnabled; lSt = st; lMin = svDefaultMin; lastRadioState = now;
+      uint32_t el = now - sv.start; int rem = sv.active ? (el < sv.dur ? (sv.dur - el) / 1000 : 0) : 0;
+      char j[140]; snprintf(j, sizeof j, "{\"led\":\"%s\",\"survey_minutes\":%d,\"survey_state\":\"%s\",\"survey_remaining_s\":%d}", ledEnabled ? "on" : "off", svDefaultMin, st ? "running" : "idle", rem);
+      netPublish("state/radio", j, true);
+    } }
   if (ledOffAt && (int32_t)(now - ledOffAt) >= 0) { digitalWrite(LED_PIN, LOW); ledOffAt = 0; }
 
   if (rxFlag) {

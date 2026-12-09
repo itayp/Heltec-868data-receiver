@@ -20,7 +20,7 @@ struct Snap {
   SurveyResult res[5]; uint8_t nres;     // res[0] newest
   uint32_t svDone;                       // counter, increments at each finished survey
   char label[48]; char profile[16];
-  bool ledOn;
+  bool ledOn; uint8_t svMinDefault;
 };
 extern Snap S;
 extern portMUX_TYPE sMux;

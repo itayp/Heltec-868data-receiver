@@ -13,7 +13,9 @@
 static U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, OLED_RST, OLED_SCL, OLED_SDA);
 static const int NPAGES = 6;
 static int page = 0;
-static bool screenOn = true, alwaysOn = false;
+static bool screenOn = true;
+static int timeoutS = 120, prevTimeoutS = 120, contrast = 120;   // timeoutS 0 = always on
+static const char* const PAGE_NAMES[] = {"Weather", "Reception", "Channel", "Survey", "Packets", "System"};
 static uint32_t lastPress = 0, toastUntil = 0;
 static char toast[24];
 static bool showCard = false; static uint32_t seenSvDone = 0;
@@ -80,7 +82,7 @@ static void pageReception(const Snap& s) {
   int hit = 0, n = s.nslots; for (int i = 0; i < n; i++) hit += s.slots[i];
   int pct = n ? hit * 100 / n : 0; if (n < 3) pct = -1;
   char b[24]; if (pct >= 0) snprintf(b, sizeof b, "%d%%", pct); else snprintf(b, sizeof b, "--");
-  T(0, 33, F_BIG, b); if (n) Tf(0, 40, u8g2_font_4x6_tf, "%% in last %d slots", n); else T(0, 40, u8g2_font_4x6_tf, "collecting...");
+  T(0, 33, F_BIG, b); if (n) Tf(0, 40, u8g2_font_4x6_tf, "%% of %d slots", n); else T(0, 40, u8g2_font_4x6_tf, "collecting...");
   // right column: RSSI bar with noise marker, numbers
   bool haveR = s.lastValidMs != 0;
   Tf(66, 15, u8g2_font_6x10_tf, haveR ? "%.0f dBm" : "-- dBm", s.lastRssi);
@@ -146,7 +148,7 @@ static void pageSurvey(const Snap& s, bool card) {
       snprintf(row, sizeof row, "%-10.10s %3u%% %u*", r.label[0] ? r.label : "-", r.pct, r.stars);
       T(0, 16 + i * 9, u8g2_font_6x10_tf, row);
     }
-    T(0, 63, u8g2_font_4x6_tf, "hold button: start 10 min test");
+    Tf(0, 63, u8g2_font_4x6_tf, "hold button: start %d min test", s.svMinDefault ? s.svMinDefault : 10);
   }
 }
 
@@ -173,7 +175,9 @@ static void pageSystem(const Snap& s, uint32_t now) {
   snprintf(b, sizeof b, "label %.24s", s.label[0] ? s.label : "-"); T(0, 38, u8g2_font_5x7_tf, b);
   snprintf(b, sizeof b, "prof %s  LED %s", s.profile, s.ledOn ? "on" : "off"); T(0, 46, u8g2_font_5x7_tf, b);
   snprintf(b, sizeof b, "id %s", chipId); T(0, 54, u8g2_font_5x7_tf, b);
-  T(0, 62, u8g2_font_5x7_tf, alwaysOn ? "scr always on (hold)" : "scr auto-off 2m (hold)");
+  if (timeoutS == 0) T(0, 62, u8g2_font_5x7_tf, "scr always on (hold)");
+  else if (timeoutS % 60 == 0) Tf(0, 62, u8g2_font_5x7_tf, "scr off after %dm (hold)", timeoutS / 60);
+  else Tf(0, 62, u8g2_font_5x7_tf, "scr off after %ds (hold)", timeoutS);
 }
 
 static void render(const Snap& s, int pg, bool card) {
@@ -219,9 +223,12 @@ static void wake() { screenOn = true; lastPress = millis(); }
 static void longPress(const Snap& s) {
   switch (page) {
     case 3:
-      cmdSurveyLabel[0] = 0; cmdSurveyMin = s.svState == 1 ? -1 : 10; cmdSurveyFlag = true;
+      cmdSurveyLabel[0] = 0; cmdSurveyMin = s.svState == 1 ? -1 : 0; cmdSurveyFlag = true;
       say(s.svState == 1 ? "survey cancelled" : "survey started"); showCard = false; break;
-    case 5: alwaysOn = !alwaysOn; uprefs.putBool("always", alwaysOn); say(alwaysOn ? "screen always on" : "screen auto-off"); break;
+    case 5:
+      if (timeoutS) { prevTimeoutS = timeoutS; timeoutS = 0; } else timeoutS = prevTimeoutS ? prevTimeoutS : 120;
+      uprefs.putInt("timeout", timeoutS); if (timeoutS) uprefs.putInt("prevto", timeoutS);
+      say(timeoutS ? "screen auto-off" : "screen always on"); break;
     default: say("(no action here)"); break;
   }
 }
@@ -243,7 +250,8 @@ static void uiTask(void*) {
   pinMode(VEXT_PIN, OUTPUT); digitalWrite(VEXT_PIN, LOW); delay(100);
   pinMode(BTN_PIN, INPUT_PULLUP);
   u8g2.begin(); u8g2.setBusClock(400000); 
-  uprefs.begin("ui", false); alwaysOn = uprefs.getBool("always", false); u8g2.setContrast(uprefs.getInt("contrast", 120));
+  uprefs.begin("ui", false); timeoutS = uprefs.getInt("timeout", 120); prevTimeoutS = uprefs.getInt("prevto", 120); contrast = uprefs.getInt("contrast", 120);
+  u8g2.setContrast(contrast);
   u8g2.clearBuffer();
   { char fw[16]; snprintf(fw, sizeof fw, "fw %s", FW_VERSION);
     u8g2.setFont(u8g2_font_helvB14_tr); u8g2.drawStr((128 - u8g2.getStrWidth("SubGig")) / 2, 26, "SubGig");
@@ -275,9 +283,16 @@ static void uiTask(void*) {
       int c = cmdDisplay; cmdDisplay = 0;
       if (c == 1) { wake(); } else if (c == 2) { screenOff(); } else if (c == 3) { Snap s; portENTER_CRITICAL(&sMux); s = S; portEXIT_CRITICAL(&sMux); s.now = millis(); render(s, page, showCard); dumpAscii("current"); } else if (c == 4) { screenshot(); }
     }
-    if (cmdContrast >= 0) { int c = cmdContrast; cmdContrast = -1; u8g2.setContrast(c); uprefs.putInt("contrast", c); }
+    if (cmdContrast >= 0) { contrast = cmdContrast; cmdContrast = -1; u8g2.setContrast(contrast); uprefs.putInt("contrast", contrast); }
+    if (cmdTimeout >= 0) { timeoutS = constrain((int)cmdTimeout, 0, 3600); cmdTimeout = -1; uprefs.putInt("timeout", timeoutS); if (timeoutS) { prevTimeoutS = timeoutS; uprefs.putInt("prevto", timeoutS); } lastPress = millis(); }
     if (cmdPage >= 0) { page = cmdPage % NPAGES; cmdPage = -1; showCard = false; lastRender = 0; Serial.printf("# page -> %d\n", page + 1); }
-    if (screenOn && !alwaysOn && (int32_t)(now - lastPress) > 120000 && !down) { screenOff(); Serial.println("# screen off"); }
+    if (screenOn && timeoutS > 0 && (int32_t)(now - lastPress) > timeoutS * 1000 && !down) { screenOff(); Serial.println("# screen off"); }
+    { static int lp = -1, lt = -1, lc = -1; static bool lo = false; static uint32_t lastPub = 0;
+      if (lp != page || lt != timeoutS || lc != contrast || lo != screenOn || now - lastPub > 30000) {
+        lp = page; lt = timeoutS; lc = contrast; lo = screenOn; lastPub = now;
+        char m[120]; snprintf(m, sizeof m, "{\"on\":\"%s\",\"page\":\"%s\",\"page_no\":%d,\"timeout\":%d,\"contrast\":%d}", screenOn ? "on" : "off", PAGE_NAMES[page], page + 1, timeoutS, contrast);
+        netPublish("state/screen", m, true);
+      } }
     if (screenOn && (now - lastRender >= 250 || lastRender == 0)) {
       lastRender = now;
       Snap s; portENTER_CRITICAL(&sMux); s = S; portEXIT_CRITICAL(&sMux); s.now = now;

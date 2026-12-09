@@ -5,13 +5,15 @@
 #include "shared.h"
 #include "profiles.h"
 #include "secrets.h"
+#include <strings.h>
+static const char* const PAGE_NAMES[] = {"Weather", "Reception", "Channel", "Survey", "Packets", "System"};
 
 QueueHandle_t netQueue;
 volatile bool netUp = false, mqttUp = false;
 volatile bool cmdReboot = false, cmdLabel = false;
 volatile int cmdProfile = -1;
 char cmdLabelText[48];
-volatile int cmdLed = -1, cmdSurveyMin = 0, cmdDisplay = 0, cmdPage = -1, cmdContrast = -1;
+volatile int cmdLed = -1, cmdSurveyMin = 0, cmdDisplay = 0, cmdPage = -1, cmdContrast = -1, cmdTimeout = -1, cmdSvMin = 0;
 volatile bool cmdSurveyFlag = false;
 char cmdSurveyLabel[20];
 static WiFiClient wc;
@@ -39,17 +41,29 @@ static void onMsg(char* topic, uint8_t* p, unsigned int n) {
     if (idx >= 0 && idx < NPROF) cmdProfile = idx;
   } else if (!strcmp(t, "set/reboot")) cmdReboot = true;
   else if (!strcmp(t, "set/screenshot")) cmdDisplay = 4;
-  else if (!strcmp(t, "set/led")) cmdLed = (!strcmp(v, "on") || !strcmp(v, "1")) ? 1 : 0;
+  else if (!strcmp(t, "set/led")) cmdLed = (!strcasecmp(v, "on") || !strcmp(v, "1")) ? 1 : 0;
+  else if (!strcmp(t, "set/screen")) cmdDisplay = !strcasecmp(v, "on") ? 1 : 2;
+  else if (!strcmp(t, "set/timeout")) cmdTimeout = constrain(atoi(v), 0, 3600);
+  else if (!strcmp(t, "set/contrast")) cmdContrast = constrain(atoi(v), 0, 255);
+  else if (!strcmp(t, "set/page")) {
+    int idx = -1;
+    for (int i = 0; i < 6; i++) if (!strcasecmp(v, PAGE_NAMES[i])) idx = i;
+    if (idx < 0 && v[0] >= '1' && v[0] <= '6') idx = atoi(v) - 1;
+    if (idx >= 0) { cmdPage = idx; cmdDisplay = 1; }
+  }
+  else if (!strcmp(t, "set/survey_minutes")) cmdSvMin = constrain(atoi(v), 1, 60);
   else if (!strcmp(t, "set/display")) {
     if (!strcmp(v, "on")) cmdDisplay = 1;
     else if (!strcmp(v, "off")) cmdDisplay = 2;
     else if (!strcmp(v, "dump")) cmdDisplay = 3;
     else if (!strcmp(v, "screenshot")) cmdDisplay = 4;
+    else if (!strncmp(v, "timeout ", 8)) cmdTimeout = constrain(atoi(v + 8), 0, 3600);  // "timeout 300", 0 = always on
     else if (v[0] == 'c') cmdContrast = constrain(atoi(v + 1), 0, 255);  // e.g. "c40"
     else if (v[0] >= '1' && v[0] <= '9') { cmdPage = atoi(v) - 1; cmdDisplay = 1; }  // pages 1..6
-  } else if (!strcmp(t, "set/survey")) {  // payload: "<minutes> [label]" | "stop"
+  } else if (!strcmp(t, "set/survey")) {  // payload: "start" (default minutes) | "<minutes> [label]" | "stop"
     cmdSurveyLabel[0] = 0;
     if (!strcmp(v, "stop")) cmdSurveyMin = -1;
+    else if (!strcmp(v, "start")) cmdSurveyMin = 0;
     else { int m = atoi(v); if (m < 1 || m > 120) m = 10; cmdSurveyMin = m;
       const char* sp = strchr(v, ' '); if (!sp) sp = strchr(v, ','); if (sp) { while (*sp == ' ' || *sp == ',') sp++; strlcpy(cmdSurveyLabel, sp, sizeof cmdSurveyLabel); } }
     cmdSurveyFlag = true;
@@ -98,6 +112,36 @@ static void discovery() {
   }
 }
 
+static void ctl(const char* comp, const char* key, const char* name, const char* extra) {
+  char t[160], p[1000];
+  snprintf(t, sizeof t, "homeassistant/%s/subgig_%s/%s/config", comp, chipId, key);
+  snprintf(p, sizeof p, "{\"name\":\"%s\",\"uniq_id\":\"subgig_%s_%s\",\"avty_t\":\"%s/availability\",%s,"
+    "\"dev\":{\"ids\":[\"subgig_%s\"],\"name\":\"SubGig Sniffer\",\"mf\":\"Heltec\",\"mdl\":\"WiFi LoRa 32 V4 (SX1262)\",\"sw\":\"%s\"}}",
+    name, chipId, key, baseTopic, extra, chipId, FW_VERSION);
+  mqtt.publish(t, p, true); mqtt.loop();
+}
+static void discoveryControls() {
+  char x[700]; const char* B = baseTopic;
+  snprintf(x, sizeof x, "\"cmd_t\":\"%s/set/screen\",\"stat_t\":\"%s/state/screen\",\"val_tpl\":\"{{ value_json.on }}\",\"pl_on\":\"on\",\"pl_off\":\"off\",\"stat_on\":\"on\",\"stat_off\":\"off\",\"icon\":\"mdi:monitor\"", B, B);
+  ctl("switch", "screen", "Screen", x);
+  snprintf(x, sizeof x, "\"cmd_t\":\"%s/set/timeout\",\"stat_t\":\"%s/state/screen\",\"val_tpl\":\"{{ value_json.timeout }}\",\"min\":0,\"max\":3600,\"step\":10,\"mode\":\"box\",\"unit_of_meas\":\"s\",\"ent_cat\":\"config\",\"icon\":\"mdi:timer-outline\"", B, B);
+  ctl("number", "screen_timeout", "Screen timeout", x);
+  snprintf(x, sizeof x, "\"cmd_t\":\"%s/set/page\",\"stat_t\":\"%s/state/screen\",\"val_tpl\":\"{{ value_json.page }}\",\"options\":[\"Weather\",\"Reception\",\"Channel\",\"Survey\",\"Packets\",\"System\"],\"icon\":\"mdi:book-open-page-variant\"", B, B);
+  ctl("select", "screen_page", "Screen page", x);
+  snprintf(x, sizeof x, "\"cmd_t\":\"%s/set/contrast\",\"stat_t\":\"%s/state/screen\",\"val_tpl\":\"{{ value_json.contrast }}\",\"min\":0,\"max\":255,\"step\":1,\"mode\":\"box\",\"ent_cat\":\"config\",\"icon\":\"mdi:brightness-6\"", B, B);
+  ctl("number", "contrast", "Contrast", x);
+  snprintf(x, sizeof x, "\"cmd_t\":\"%s/set/led\",\"stat_t\":\"%s/state/radio\",\"val_tpl\":\"{{ value_json.led }}\",\"pl_on\":\"on\",\"pl_off\":\"off\",\"stat_on\":\"on\",\"stat_off\":\"off\",\"icon\":\"mdi:led-on\"", B, B);
+  ctl("switch", "led", "Packet LED", x);
+  snprintf(x, sizeof x, "\"cmd_t\":\"%s/set/survey\",\"pl_prs\":\"start\",\"icon\":\"mdi:play-circle-outline\"", B);
+  ctl("button", "survey_start", "Start survey", x);
+  snprintf(x, sizeof x, "\"cmd_t\":\"%s/set/survey_minutes\",\"stat_t\":\"%s/state/radio\",\"val_tpl\":\"{{ value_json.survey_minutes }}\",\"min\":1,\"max\":60,\"step\":1,\"mode\":\"box\",\"unit_of_meas\":\"min\",\"ent_cat\":\"config\",\"icon\":\"mdi:timer-cog-outline\"", B, B);
+  ctl("number", "survey_minutes", "Survey minutes", x);
+  snprintf(x, sizeof x, "\"stat_t\":\"%s/survey/last\",\"val_tpl\":\"{{ value_json.success_pct }}\",\"json_attr_t\":\"%s/survey/last\",\"unit_of_meas\":\"%%\",\"stat_cla\":\"measurement\",\"icon\":\"mdi:star-circle-outline\"", B, B);
+  ctl("sensor", "survey_last", "Last survey success", x);
+  snprintf(x, sizeof x, "\"stat_t\":\"%s/state/radio\",\"val_tpl\":\"{{ value_json.survey_state }}\",\"json_attr_t\":\"%s/state/radio\",\"json_attr_tpl\":\"{{ {'remaining_s': value_json.survey_remaining_s} | tojson }}\",\"icon\":\"mdi:radar\"", B, B);
+  ctl("sensor", "survey_state", "Survey state", x);
+}
+
 static bool wifiConfigured() { return strcmp(WIFI_SSID, "CHANGE_ME") != 0; }
 
 static void netTask(void*) {
@@ -135,7 +179,7 @@ static void netTask(void*) {
         if (mqtt.connect(cid, MQTT_USER, MQTT_PASS, avail, 1, true, "offline")) {
           mqtt.publish(avail, "online", true);
           char s[96]; snprintf(s, sizeof s, "%s/set/#", baseTopic); mqtt.subscribe(s);
-          discovery(); mqttUp = true;
+          discovery(); discoveryControls(); mqttUp = true;
           Serial.println("# mqtt connected");
         } else Serial.printf("# mqtt connect failed state %d\n", mqtt.state());
       }

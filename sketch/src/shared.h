@@ -1,6 +1,6 @@
 #pragma once
 #include <Arduino.h>
-#define FW_VERSION "0.4.0"
+#define FW_VERSION "0.5.0"
 struct Msg { char topic[96]; char payload[1400]; bool retain; };
 extern QueueHandle_t netQueue;          // radio -> net: messages to publish
 extern char chipId[16];                 // 12 hex chars
@@ -23,3 +23,5 @@ extern char cmdSurveyLabel[20];
 extern volatile int cmdDisplay;         // 0 none, 1 wake/on, 2 off, 3 serial ASCII dump of current page
 extern volatile int cmdPage;            // -1 none, else page index 0..5
 extern volatile int cmdContrast;        // -1 none, else 0..255
+extern volatile int cmdTimeout;         // -1 none, else screen timeout seconds (0 = always on)
+extern volatile int cmdSvMin;           // 0 none, else default survey minutes (1..60)
