@@ -245,7 +245,10 @@ static void uiTask(void*) {
   u8g2.begin(); u8g2.setBusClock(400000); 
   uprefs.begin("ui", false); alwaysOn = uprefs.getBool("always", false); u8g2.setContrast(uprefs.getInt("contrast", 120));
   u8g2.clearBuffer();
-  T(14, 36, u8g2_font_helvB14_tr, "WH65B RX"); Tf(36, 52, u8g2_font_6x10_tf, "fw %s", FW_VERSION);
+  { char fw[16]; snprintf(fw, sizeof fw, "fw %s", FW_VERSION);
+    u8g2.setFont(u8g2_font_helvB14_tr); u8g2.drawStr((128 - u8g2.getStrWidth("SubGig")) / 2, 26, "SubGig");
+    u8g2.setFont(u8g2_font_6x10_tf); u8g2.drawStr((128 - u8g2.getStrWidth("Sniffer")) / 2, 40, "Sniffer");
+    u8g2.drawStr((128 - u8g2.getStrWidth(fw)) / 2, 58, fw); }
   u8g2.sendBuffer();
   lastPress = millis();
   vTaskDelay(1500 / portTICK_PERIOD_MS);

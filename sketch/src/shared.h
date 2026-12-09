@@ -1,10 +1,10 @@
 #pragma once
 #include <Arduino.h>
-#define FW_VERSION "0.3.0"
+#define FW_VERSION "0.4.0"
 struct Msg { char topic[96]; char payload[1400]; bool retain; };
 extern QueueHandle_t netQueue;          // radio -> net: messages to publish
 extern char chipId[16];                 // 12 hex chars
-extern char baseTopic[48];              // heltec-wh65b/<chipId>
+extern char baseTopic[48];              // subgig/<chipId>
 extern volatile bool cmdReboot;         // net -> radio: commands
 extern volatile int cmdProfile;         // -1 none
 extern volatile bool cmdLabel;

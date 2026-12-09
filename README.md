@@ -1,4 +1,4 @@
-# Heltec-868data-receiver
+# SubGig Sniffer
 
 Heltec WiFi LoRa 32 V4 (ESP32-S3 + SX1262) receiving a Fine Offset WH65B weather station in FSK mode,
 decoding it and publishing over Wi-Fi/MQTT with diagnostics. Measured on the bench: ~81% of packets decoded (RTL-SDR: 30-45%).
@@ -23,13 +23,13 @@ Opening the USB serial port from Linux resets the board; use `capture.py` (it ho
 ```
 cd sketch; OTA_PASS='<OTA_PASS from secrets.h>' ../venv/bin/pio run -e ota -t upload
 ```
-Host `heltec-wh65b.local` (override with `-e ota --upload-port <ip>`).
+Host `subgig-sniffer.local` (override with `-e ota --upload-port <ip>`).
 
-## MQTT (base `heltec-wh65b/<chip-id>/`, chip-id = 12 hex chars, also in the first serial line)
+## MQTT (base `subgig/<chip-id>/`, chip-id = 12 hex chars, also in the first serial line)
 - `wh65b` decoded JSON per valid packet (+rssi, label). `packet` debug JSON per packet (rssi, valid, fail reason, raw hex, profile, since_valid_ms, label).
 - `stats` every 60 s: ok/bad/all (boot and window), success % (window, 10 min, since boot; expected 1 packet/16 s), rssi median/min/max, noise_floor, longest_gap_s, wifi_rssi, uptime, free_heap, profile, fw, label.
-- `availability` online/offline (LWT). Home Assistant discovery under `homeassistant/sensor/heltec_wh65b_<chip-id>/...` (one device "Heltec WH65B receiver").
-- Commands: `set/label` (retain it, e.g. `mosquitto_pub -r -t heltec-wh65b/<id>/set/label -m attic-29cm-plane`), `set/profile` (index or name from profiles.h, persisted),
+- `availability` online/offline (LWT). Home Assistant discovery under `homeassistant/sensor/subgig_<chip-id>/...` (one device "SubGig Sniffer").
+- Commands: `set/label` (retain it, e.g. `mosquitto_pub -r -t subgig/<id>/set/label -m attic-29cm-plane`), `set/profile` (index or name from profiles.h, persisted),
   `set/reboot`. Label and profile are stored in NVS and survive reboot.
 
 ## OLED + button UI (fw 0.3.0)
@@ -43,7 +43,7 @@ The UI runs in its own low-priority task on core 0 and reads a snapshot of share
 5. **Packets**: last 4 packets (age, RSSI, OK/CRC/FAM/SHT, first bytes).
 6. **System**: Wi-Fi RSSI + IP, MQTT state, uptime, fw, label, profile, LED, chip id. Long press toggles "screen always on".
 
-Extra MQTT commands (`heltec-wh65b/<id>/...`): `set/led` on|off (persisted), `set/display` on|off|1..6|c<0-255 contrast>|dump|screenshot, `set/screenshot`,
+Extra MQTT commands (`subgig/<id>/...`): `set/led` on|off (persisted), `set/display` on|off|1..6|c<0-255 contrast>|dump|screenshot, `set/screenshot`,
 `set/survey` `<minutes> [label]` or `stop`. Survey results are published (not retained) to `survey`.
 Screenshots: `venv/bin/python tools/screenshot.py outdir [pages]` (page 0 = current screen) pulls the exact framebuffer (base64 on topic `screenshot`) and writes 4x PNGs.
 Boot also prints every page rendered with demo data as ASCII art on serial (`# ---- screen pageN ----`).

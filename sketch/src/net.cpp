@@ -81,9 +81,9 @@ static const Ent ENTS[] = {
 static void discovery() {
   char t[160], p[900];
   for (const Ent& e : ENTS) {
-    snprintf(t, sizeof t, "homeassistant/sensor/heltec_wh65b_%s/%s/config", chipId, e.key);
+    snprintf(t, sizeof t, "homeassistant/sensor/subgig_%s/%s/config", chipId, e.key);
     int n = snprintf(p, sizeof p,
-      "{\"name\":\"%s\",\"uniq_id\":\"heltec_wh65b_%s_%s\",\"stat_t\":\"%s/%s\",\"val_tpl\":\"{{ value_json.%s }}\","
+      "{\"name\":\"%s\",\"uniq_id\":\"subgig_%s_%s\",\"stat_t\":\"%s/%s\",\"val_tpl\":\"{{ value_json.%s }}\","
       "\"avty_t\":\"%s/availability\"",
       e.name, chipId, e.key, baseTopic, e.topic, e.tpl, baseTopic);
     if (e.unit) n += snprintf(p + n, sizeof p - n, ",\"unit_of_meas\":\"%s\"", e.unit);
@@ -91,7 +91,7 @@ static void discovery() {
     if (e.sc) n += snprintf(p + n, sizeof p - n, ",\"stat_cla\":\"%s\"", e.sc);
     if (e.diag) n += snprintf(p + n, sizeof p - n, ",\"ent_cat\":\"diagnostic\"");
     n += snprintf(p + n, sizeof p - n,
-      ",\"dev\":{\"ids\":[\"heltec_wh65b_%s\"],\"name\":\"Heltec WH65B receiver\",\"mf\":\"Heltec\",\"mdl\":\"WiFi LoRa 32 V4 (SX1262)\",\"sw\":\"%s\"}}",
+      ",\"dev\":{\"ids\":[\"subgig_%s\"],\"name\":\"SubGig Sniffer\",\"mf\":\"Heltec\",\"mdl\":\"WiFi LoRa 32 V4 (SX1262)\",\"sw\":\"%s\"}}",
       chipId, FW_VERSION);
     mqtt.publish(t, p, true);
     mqtt.loop();
@@ -104,7 +104,7 @@ static void netTask(void*) {
   uint32_t lastWifi = 0, lastMqtt = 0; bool otaOn = false;
   char avail[80]; snprintf(avail, sizeof avail, "%s/availability", baseTopic);
   if (wifiConfigured()) {
-    WiFi.mode(WIFI_STA); WiFi.setHostname("heltec-wh65b");
+    WiFi.mode(WIFI_STA); WiFi.setHostname("subgig-sniffer");
     WiFi.onEvent([](WiFiEvent_t e, WiFiEventInfo_t info) {
       if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) Serial.printf("# wifi disconnected reason %d\n", info.wifi_sta_disconnected.reason);
       else if (e == ARDUINO_EVENT_WIFI_STA_GOT_IP) Serial.printf("# wifi connected ip %s rssi %d\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
@@ -125,13 +125,13 @@ static void netTask(void*) {
       Msg* m; while (xQueueReceive(netQueue, &m, 0) == pdTRUE) free(m);
       vTaskDelay(500); continue;
     }
-    if (!otaOn) { ArduinoOTA.setHostname("heltec-wh65b"); ArduinoOTA.setPassword(OTA_PASS); ArduinoOTA.begin(); otaOn = true; }
+    if (!otaOn) { ArduinoOTA.setHostname("subgig-sniffer"); ArduinoOTA.setPassword(OTA_PASS); ArduinoOTA.begin(); otaOn = true; }
     ArduinoOTA.handle();
     if (!mqtt.connected()) {
       mqttUp = false;
       if (millis() - lastMqtt > 10000 || lastMqtt == 0) {
         lastMqtt = millis();
-        char cid[40]; snprintf(cid, sizeof cid, "heltec-wh65b-%s", chipId);
+        char cid[40]; snprintf(cid, sizeof cid, "subgig-sniffer-%s", chipId);
         if (mqtt.connect(cid, MQTT_USER, MQTT_PASS, avail, 1, true, "offline")) {
           mqtt.publish(avail, "online", true);
           char s[96]; snprintf(s, sizeof s, "%s/set/#", baseTopic); mqtt.subscribe(s);

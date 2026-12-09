@@ -1,5 +1,5 @@
 """Shared helpers for the tools: MQTT credentials from sketch/src/secrets.h and the board's chip id.
-The chip id comes from $CHIP_ID, or is discovered from the retained heltec-wh65b/<id>/availability topic."""
+The chip id comes from $CHIP_ID, or is discovered from the retained subgig/<id>/availability topic."""
 import os, re, time
 import paho.mqtt.client as mqtt
 
@@ -18,7 +18,7 @@ def chip_id():
     found = []
     c = client()
     c.on_message = lambda cl, u, m: found.append(m.topic.split('/')[1])
-    c.subscribe('heltec-wh65b/+/availability'); c.loop_start()
+    c.subscribe('subgig/+/availability'); c.loop_start()
     for _ in range(30):
         if found: break
         time.sleep(0.1)

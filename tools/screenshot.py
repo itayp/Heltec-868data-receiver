@@ -11,7 +11,7 @@ g = lambda k: re.search(r'#define %s "?([^"\n]*)"?' % k, sec).group(1)
 sys.path.insert(0, HERE)
 from mqttcommon import chip_id
 CHIP = chip_id()
-BASE = 'heltec-wh65b/%s/' % CHIP
+BASE = 'subgig/%s/' % CHIP
 SCALE = 4; FG = (60, 220, 255); BG = (0, 0, 0)
 
 def png(path, fb):

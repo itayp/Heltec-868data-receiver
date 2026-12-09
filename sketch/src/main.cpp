@@ -128,6 +128,8 @@ void publishStats() {
   float succ10 = sum / (ringN * 60.0f / 16.0f) * 100.0f;
   float succW = winOK / (60.0f / 16.0f) * 100.0f;
   float succBoot = totOK / (now / 1000.0f / 16.0f) * 100.0f;
+  // a 60 s window can hold 4 packets of a 16 s cadence (expected 3.75): cap at 100
+  succ10 = fminf(succ10, 100.0f); succW = fminf(succW, 100.0f); succBoot = fminf(succBoot, 100.0f);
   char j[640] = "{";
   snprintf(j + 1, sizeof j - 1, "\"label\":\"%s\",\"profile\":\"%s\",\"fw\":\"%s\",\"uptime_s\":%lu,\"ok_total\":%lu,\"bad_total\":%lu,\"all_total\":%lu,"
     "\"ok_window\":%lu,\"bad_window\":%lu,\"all_window\":%lu,\"success_pct_window\":%.0f,\"success_pct_10m\":%.0f,\"success_pct_boot\":%.0f,",
@@ -144,7 +146,7 @@ void setup() {
   Serial.begin(115200);
   delay(2000);
   snprintf(chipId, sizeof chipId, "%012llx", ESP.getEfuseMac());
-  snprintf(baseTopic, sizeof baseTopic, "heltec-wh65b/%s", chipId);
+  snprintf(baseTopic, sizeof baseTopic, "subgig/%s", chipId);
   prefs.begin("wh65b", false);
   prefs.getString("label", label, sizeof label);
   cur = prefs.getInt("profile", 0); if (cur < 0 || cur >= NPROF) cur = 0;
@@ -152,7 +154,7 @@ void setup() {
   uint8_t blob[1 + 5 * sizeof(SurveyResult)];
   if (prefs.getBytes("surv", blob, sizeof blob) == sizeof blob && blob[0] <= 5) { S.nres = blob[0]; memcpy(S.res, blob + 1, 5 * sizeof(SurveyResult)); }
   strlcpy(S.label, label, sizeof S.label); S.ledOn = ledEnabled;
-  Serial.printf("# heltec-wh65b fw %s chip %s label '%s' led %d surveys %u\n", FW_VERSION, chipId, label, ledEnabled, S.nres);
+  Serial.printf("# subgig-sniffer fw %s chip %s label '%s' led %d surveys %u\n", FW_VERSION, chipId, label, ledEnabled, S.nres);
   pinMode(FEM_POWER, OUTPUT); digitalWrite(FEM_POWER, HIGH);
   pinMode(FEM_CSD, OUTPUT); digitalWrite(FEM_CSD, HIGH);
   pinMode(FEM_CTX, OUTPUT); digitalWrite(FEM_CTX, LOW);  // V4.3: RX LNA mode
